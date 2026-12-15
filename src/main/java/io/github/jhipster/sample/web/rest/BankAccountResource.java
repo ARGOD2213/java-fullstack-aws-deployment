@@ -66,7 +66,12 @@ public class BankAccountResource {
 
     private static boolean isOwnedByCurrentUser(BankAccount bankAccount) {
         User owner = bankAccount.getUser();
-        return owner != null && SecurityUtils.getCurrentUserLogin().filter(login -> login.equals(owner.getLogin())).isPresent();
+        return (
+            owner != null &&
+            SecurityUtils.getCurrentUserLogin()
+                .filter(login -> login.equals(owner.getLogin()))
+                .isPresent()
+        );
     }
 
     /** Loads an account the current user may access: any account for admins, only their own otherwise. */

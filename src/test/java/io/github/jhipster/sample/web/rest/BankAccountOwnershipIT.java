@@ -61,7 +61,9 @@ class BankAccountOwnershipIT {
     void setUp() {
         user = userRepository.findOneByLogin("user").orElseThrow();
         admin = userRepository.findOneByLogin("admin").orElseThrow();
-        usersAccount = bankAccountRepository.saveAndFlush(new BankAccount().name("user-checking").balance(new BigDecimal("100")).user(user));
+        usersAccount = bankAccountRepository.saveAndFlush(
+            new BankAccount().name("user-checking").balance(new BigDecimal("100")).user(user)
+        );
         adminsAccount = bankAccountRepository.saveAndFlush(
             new BankAccount().name("admin-savings").balance(new BigDecimal("5000")).user(admin)
         );
@@ -70,8 +72,7 @@ class BankAccountOwnershipIT {
     @Test
     @WithMockUser(username = "user")
     void userListsOnlyOwnAccounts() throws Exception {
-        mvc
-            .perform(get(API))
+        mvc.perform(get(API))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.[*].name").value(hasItem("user-checking")))
             .andExpect(jsonPath("$.[*].name").value(not(hasItem("admin-savings"))));
@@ -90,16 +91,16 @@ class BankAccountOwnershipIT {
         BankAccountDTO dto = bankAccountMapper.toDto(adminsAccount);
         dto.setBalance(new BigDecimal("0"));
 
-        mvc
-            .perform(put(API + "/{id}", adminsAccount.getId()).contentType(MediaType.APPLICATION_JSON).content(om.writeValueAsBytes(dto)))
-            .andExpect(status().isBadRequest());
-        mvc
-            .perform(
-                patch(API + "/{id}", adminsAccount.getId())
-                    .contentType("application/merge-patch+json")
-                    .content(om.writeValueAsBytes(dto))
-            )
-            .andExpect(status().isBadRequest());
+        mvc.perform(
+            put(API + "/{id}", adminsAccount.getId())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(om.writeValueAsBytes(dto))
+        ).andExpect(status().isBadRequest());
+        mvc.perform(
+            patch(API + "/{id}", adminsAccount.getId())
+                .contentType("application/merge-patch+json")
+                .content(om.writeValueAsBytes(dto))
+        ).andExpect(status().isBadRequest());
 
         assertThat(bankAccountRepository.findById(adminsAccount.getId()).orElseThrow().getBalance()).isEqualByComparingTo("5000");
     }
@@ -142,9 +143,11 @@ class BankAccountOwnershipIT {
         someoneElse.setLogin(admin.getLogin());
         dto.setUser(someoneElse);
 
-        mvc
-            .perform(put(API + "/{id}", usersAccount.getId()).contentType(MediaType.APPLICATION_JSON).content(om.writeValueAsBytes(dto)))
-            .andExpect(status().isOk());
+        mvc.perform(
+            put(API + "/{id}", usersAccount.getId())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(om.writeValueAsBytes(dto))
+        ).andExpect(status().isOk());
 
         assertThat(bankAccountRepository.findById(usersAccount.getId()).orElseThrow().getUser().getLogin()).isEqualTo("user");
     }
@@ -152,8 +155,7 @@ class BankAccountOwnershipIT {
     @Test
     @WithMockUser(username = "admin", authorities = AuthoritiesConstants.ADMIN)
     void adminSeesAndManagesAllAccounts() throws Exception {
-        mvc
-            .perform(get(API))
+        mvc.perform(get(API))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.[*].name").value(hasItem("user-checking")))
             .andExpect(jsonPath("$.[*].name").value(hasItem("admin-savings")));

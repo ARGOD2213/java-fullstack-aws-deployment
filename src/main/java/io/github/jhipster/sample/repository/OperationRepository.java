@@ -38,6 +38,16 @@ public interface OperationRepository extends OperationRepositoryWithBagRelations
     @Query("select operation from Operation operation left join fetch operation.bankAccount")
     List<Operation> findAllWithToOneRelationships();
 
+    default Page<Operation> findAllWithEagerRelationshipsByOwnerLogin(String login, Pageable pageable) {
+        return this.fetchBagRelationships(this.findAllWithToOneRelationshipsByOwnerLogin(login, pageable));
+    }
+
+    @Query(
+        value = "select operation from Operation operation join fetch operation.bankAccount bankAccount where bankAccount.user.login = :login",
+        countQuery = "select count(operation) from Operation operation where operation.bankAccount.user.login = :login"
+    )
+    Page<Operation> findAllWithToOneRelationshipsByOwnerLogin(@Param("login") String login, Pageable pageable);
+
     @Query("select operation from Operation operation left join fetch operation.bankAccount where operation.id =:id")
     Optional<Operation> findOneWithToOneRelationships(@Param("id") Long id);
 }

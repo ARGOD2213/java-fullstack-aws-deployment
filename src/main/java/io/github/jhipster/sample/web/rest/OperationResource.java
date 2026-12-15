@@ -1,7 +1,11 @@
 package io.github.jhipster.sample.web.rest;
 
+import io.github.jhipster.sample.domain.BankAccount;
 import io.github.jhipster.sample.domain.Operation;
+import io.github.jhipster.sample.repository.BankAccountRepository;
 import io.github.jhipster.sample.repository.OperationRepository;
+import io.github.jhipster.sample.security.AuthoritiesConstants;
+import io.github.jhipster.sample.security.SecurityUtils;
 import io.github.jhipster.sample.service.dto.OperationDTO;
 import io.github.jhipster.sample.service.mapper.OperationMapper;
 import io.github.jhipster.sample.web.rest.errors.BadRequestAlertException;
@@ -28,6 +32,10 @@ import tech.jhipster.web.util.ResponseUtil;
 
 /**
  * REST controller for managing {@link io.github.jhipster.sample.domain.Operation}.
+ *
+ * <p>Ownership rule: an operation belongs to the owner of its bank account. A user with {@code ROLE_ADMIN} can manage
+ * every operation; any other user only sees and changes operations on their own accounts and can only book operations
+ * against their own accounts. Operations on someone else's account are reported as not found.
  */
 @RestController
 @RequestMapping("/api/operations")
@@ -45,9 +53,57 @@ public class OperationResource {
 
     private final OperationMapper operationMapper;
 
-    public OperationResource(OperationRepository operationRepository, OperationMapper operationMapper) {
+    private final BankAccountRepository bankAccountRepository;
+
+    public OperationResource(
+        OperationRepository operationRepository,
+        OperationMapper operationMapper,
+        BankAccountRepository bankAccountRepository
+    ) {
         this.operationRepository = operationRepository;
         this.operationMapper = operationMapper;
+        this.bankAccountRepository = bankAccountRepository;
+    }
+
+    private static boolean isAdmin() {
+        return SecurityUtils.hasCurrentUserThisAuthority(AuthoritiesConstants.ADMIN);
+    }
+
+    private static boolean isOwnedByCurrentUser(BankAccount bankAccount) {
+        return (
+            bankAccount != null &&
+            bankAccount.getUser() != null &&
+            SecurityUtils.getCurrentUserLogin()
+                .filter(login -> login.equals(bankAccount.getUser().getLogin()))
+                .isPresent()
+        );
+    }
+
+    /** Loads an operation the current user may access: any operation for admins, only those on their own accounts otherwise. */
+    private Optional<Operation> findAccessible(Long id) {
+        return operationRepository
+            .findOneWithEagerRelationships(id)
+            .filter(operation -> isAdmin() || isOwnedByCurrentUser(operation.getBankAccount()));
+    }
+
+    /** Regular users may only book operations against a bank account they own. */
+    private void checkTargetAccount(OperationDTO operationDTO, boolean required) {
+        if (isAdmin()) {
+            return;
+        }
+        if (operationDTO.getBankAccount() == null || operationDTO.getBankAccount().getId() == null) {
+            if (required) {
+                throw new BadRequestAlertException("A bank account is required", ENTITY_NAME, "bankaccountrequired");
+            }
+            return;
+        }
+        boolean owned = bankAccountRepository
+            .findOneWithEagerRelationships(operationDTO.getBankAccount().getId())
+            .filter(OperationResource::isOwnedByCurrentUser)
+            .isPresent();
+        if (!owned) {
+            throw new BadRequestAlertException("Bank account not found", ENTITY_NAME, "bankaccountnotfound");
+        }
     }
 
     /**
@@ -63,6 +119,7 @@ public class OperationResource {
         if (operationDTO.getId() != null) {
             throw new BadRequestAlertException("A new operation cannot already have an ID", ENTITY_NAME, "idexists");
         }
+        checkTargetAccount(operationDTO, true);
         Operation operation = operationMapper.toEntity(operationDTO);
         operation = operationRepository.save(operation);
         operationDTO = operationMapper.toDto(operation);
@@ -94,9 +151,10 @@ public class OperationResource {
             throw new BadRequestAlertException("Invalid ID", ENTITY_NAME, "idinvalid");
         }
 
-        if (!operationRepository.existsById(id)) {
+        if (findAccessible(id).isEmpty()) {
             throw new BadRequestAlertException("Entity not found", ENTITY_NAME, "idnotfound");
         }
+        checkTargetAccount(operationDTO, true);
 
         Operation operation = operationMapper.toEntity(operationDTO);
         operation = operationRepository.save(operation);
@@ -130,12 +188,13 @@ public class OperationResource {
             throw new BadRequestAlertException("Invalid ID", ENTITY_NAME, "idinvalid");
         }
 
-        if (!operationRepository.existsById(id)) {
+        Optional<Operation> accessible = findAccessible(id);
+        if (accessible.isEmpty()) {
             throw new BadRequestAlertException("Entity not found", ENTITY_NAME, "idnotfound");
         }
+        checkTargetAccount(operationDTO, false);
 
-        Optional<OperationDTO> result = operationRepository
-            .findById(operationDTO.getId())
+        Optional<OperationDTO> result = accessible
             .map(existingOperation -> {
                 operationMapper.partialUpdate(existingOperation, operationDTO);
 
@@ -164,7 +223,10 @@ public class OperationResource {
     ) {
         LOG.debug("REST request to get a page of Operations");
         Page<OperationDTO> page;
-        if (eagerload) {
+        if (!isAdmin()) {
+            String login = SecurityUtils.getCurrentUserLogin().orElse("");
+            page = operationRepository.findAllWithEagerRelationshipsByOwnerLogin(login, pageable).map(operationMapper::toDto);
+        } else if (eagerload) {
             page = operationRepository.findAllWithEagerRelationships(pageable).map(operationMapper::toDto);
         } else {
             page = operationRepository.findAll(pageable).map(operationMapper::toDto);
@@ -182,7 +244,7 @@ public class OperationResource {
     @GetMapping("/{id}")
     public ResponseEntity<OperationDTO> getOperation(@PathVariable("id") Long id) {
         LOG.debug("REST request to get Operation : {}", id);
-        Optional<OperationDTO> operationDTO = operationRepository.findOneWithEagerRelationships(id).map(operationMapper::toDto);
+        Optional<OperationDTO> operationDTO = findAccessible(id).map(operationMapper::toDto);
         return ResponseUtil.wrapOrNotFound(operationDTO);
     }
 
@@ -195,6 +257,9 @@ public class OperationResource {
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> deleteOperation(@PathVariable("id") Long id) {
         LOG.debug("REST request to delete Operation : {}", id);
+        if (!isAdmin() && findAccessible(id).isEmpty()) {
+            return ResponseEntity.notFound().build();
+        }
         operationRepository.deleteById(id);
         return ResponseEntity.noContent()
             .headers(HeaderUtil.createEntityDeletionAlert(applicationName, true, ENTITY_NAME, id.toString()))
