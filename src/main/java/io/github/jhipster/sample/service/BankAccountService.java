@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -83,12 +84,18 @@ public class BankAccountService {
             return Optional.empty();
         }
 
+        BankAccount storedAccount = existingAccount.orElseThrow();
+        checkVersionIsCurrent(storedAccount, bankAccountDTO.getVersion());
+
         BankAccount bankAccount = bankAccountMapper.toEntity(bankAccountDTO);
+        // The version belongs to Hibernate: keep the stored value, Hibernate increases it when the UPDATE runs.
+        bankAccount.setVersion(storedAccount.getVersion());
         if (!isCurrentUserAdmin()) {
             // Ownership cannot be transferred by a regular user: the owner stays the current user.
             bankAccount.setUser(getCurrentUser());
         }
-        BankAccount savedAccount = bankAccountRepository.save(bankAccount);
+        // saveAndFlush runs the UPDATE now, so the returned DTO already carries the new version number.
+        BankAccount savedAccount = bankAccountRepository.saveAndFlush(bankAccount);
         return Optional.of(bankAccountMapper.toDto(savedAccount));
     }
 
@@ -105,14 +112,19 @@ public class BankAccountService {
             return Optional.empty();
         }
 
+        BankAccount bankAccount = existingAccount.orElseThrow();
+        checkVersionIsCurrent(bankAccount, bankAccountDTO.getVersion());
+        // The version belongs to Hibernate and must never be copied onto the loaded entity. A null field is skipped by
+        // partialUpdate, so clearing it here keeps the stored version.
+        bankAccountDTO.setVersion(null);
+
         if (!isCurrentUserAdmin()) {
-            // Ownership cannot be transferred by a regular user. A null field is skipped by partialUpdate,
-            // so clearing it keeps the current owner.
+            // Ownership cannot be transferred by a regular user. Clearing the field keeps the current owner.
             bankAccountDTO.setUser(null);
         }
-        BankAccount bankAccount = existingAccount.orElseThrow();
         bankAccountMapper.partialUpdate(bankAccount, bankAccountDTO);
-        BankAccount savedAccount = bankAccountRepository.save(bankAccount);
+        // saveAndFlush runs the UPDATE now, so the returned DTO already carries the new version number.
+        BankAccount savedAccount = bankAccountRepository.saveAndFlush(bankAccount);
         return Optional.of(bankAccountMapper.toDto(savedAccount));
     }
 
@@ -198,6 +210,21 @@ public class BankAccountService {
         }
         Optional<String> currentLogin = SecurityUtils.getCurrentUserLogin();
         return currentLogin.isPresent() && currentLogin.orElseThrow().equals(owner.getLogin());
+    }
+
+    /**
+     * Optimistic locking check for PUT and PATCH. The client sends back the version it read. If the stored version is
+     * different, someone else saved the account in the meantime, and saving now would silently overwrite their change
+     * (a "lost update"). The exception is answered with 409 Conflict by {@code ExceptionTranslator}.
+     *
+     * <p>A request without a version skips this check, so older clients keep working. Two updates that pass this check
+     * at exactly the same moment are still caught: Hibernate's {@code where version = ?} on the UPDATE finds no row for
+     * the slower one and throws the same kind of exception.
+     */
+    private static void checkVersionIsCurrent(BankAccount storedAccount, Long versionFromClient) {
+        if (versionFromClient != null && !versionFromClient.equals(storedAccount.getVersion())) {
+            throw new ObjectOptimisticLockingFailureException(BankAccount.class, storedAccount.getId());
+        }
     }
 
     private static boolean isCurrentUserAdmin() {

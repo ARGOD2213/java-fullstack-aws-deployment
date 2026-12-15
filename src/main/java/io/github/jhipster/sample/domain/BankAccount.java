@@ -36,6 +36,15 @@ public class BankAccount implements Serializable {
     @Column(name = "balance", precision = 21, scale = 2, nullable = false)
     private BigDecimal balance;
 
+    /**
+     * Optimistic locking. Hibernate adds {@code where version = ?} to every UPDATE of this row and increases the value by
+     * one. If another transaction changed the row first, the UPDATE matches no row, Hibernate throws an optimistic lock
+     * exception and the API answers 409 Conflict instead of silently overwriting the other change.
+     */
+    @Version
+    @Column(name = "version", nullable = false)
+    private Long version;
+
     @ManyToOne(fetch = FetchType.LAZY)
     private User user;
 
@@ -48,6 +57,14 @@ public class BankAccount implements Serializable {
 
     public Long getId() {
         return this.id;
+    }
+
+    public Long getVersion() {
+        return this.version;
+    }
+
+    public void setVersion(Long version) {
+        this.version = version;
     }
 
     public BankAccount id(Long id) {

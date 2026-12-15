@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <!--
+        Adds the optimistic locking column for BankAccount (mapped with @Version).
+        Every UPDATE checks "where version = ?" and increases it, so two concurrent updates of the same
+        account cannot silently overwrite each other. Existing rows start at version 0.
+    -->
+    <changeSet id="20261215060000-1" author="mahindra">
+        <addColumn tableName="bank_account">
+            <column name="version" type="bigint" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+        </addColumn>
+    </changeSet>
+</databaseChangeLog>

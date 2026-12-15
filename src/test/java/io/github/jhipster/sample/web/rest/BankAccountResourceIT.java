@@ -113,7 +113,8 @@ class BankAccountResourceIT {
     @AfterEach
     void cleanup() {
         if (insertedBankAccount != null) {
-            bankAccountRepository.delete(insertedBankAccount);
+            // Delete by id: the test object may hold an old version number after an update, and a stale delete would be rejected.
+            bankAccountRepository.deleteById(insertedBankAccount.getId());
             insertedBankAccount = null;
         }
     }

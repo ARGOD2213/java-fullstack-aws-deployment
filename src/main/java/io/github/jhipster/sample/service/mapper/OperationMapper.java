@@ -22,6 +22,18 @@ public interface OperationMapper extends EntityMapper<OperationDTO, Operation> {
     @Mapping(target = "removeLabel", ignore = true)
     Operation toEntity(OperationDTO operationDTO);
 
+    /**
+     * PATCH: copies the non-null plain fields of the request onto the stored operation. The bank account is left out on
+     * purpose: the generated mapping would copy the request's account fields onto the stored account row itself.
+     * {@code OperationService} changes the account link instead.
+     */
+    @Override
+    @Named("partialUpdate")
+    @BeanMapping(nullValuePropertyMappingStrategy = NullValuePropertyMappingStrategy.IGNORE)
+    @Mapping(target = "bankAccount", ignore = true)
+    @Mapping(target = "removeLabel", ignore = true)
+    void partialUpdate(@MappingTarget Operation entity, OperationDTO dto);
+
     @Named("bankAccountName")
     @BeanMapping(ignoreByDefault = true)
     @Mapping(target = "id", source = "id")

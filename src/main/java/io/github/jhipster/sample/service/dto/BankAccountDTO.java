@@ -19,6 +19,12 @@ public class BankAccountDTO implements Serializable {
     @NotNull
     private BigDecimal balance;
 
+    /**
+     * Optimistic locking version, read from the database. Send it back unchanged in PUT and PATCH: if the account was
+     * changed by someone else in the meantime, the update is refused with 409 Conflict.
+     */
+    private Long version;
+
     private UserDTO user;
 
     public Long getId() {
@@ -43,6 +49,14 @@ public class BankAccountDTO implements Serializable {
 
     public void setBalance(BigDecimal balance) {
         this.balance = balance;
+    }
+
+    public Long getVersion() {
+        return version;
+    }
+
+    public void setVersion(Long version) {
+        this.version = version;
     }
 
     public UserDTO getUser() {
@@ -81,6 +95,7 @@ public class BankAccountDTO implements Serializable {
             "id=" + getId() +
             ", name='" + getName() + "'" +
             ", balance=" + getBalance() +
+            ", version=" + getVersion() +
             ", user=" + getUser() +
             "}";
     }

@@ -2,6 +2,7 @@ package io.github.jhipster.sample.service;
 
 import io.github.jhipster.sample.domain.BankAccount;
 import io.github.jhipster.sample.domain.Operation;
+import io.github.jhipster.sample.repository.BankAccountRepository;
 import io.github.jhipster.sample.repository.OperationRepository;
 import io.github.jhipster.sample.security.AuthoritiesConstants;
 import io.github.jhipster.sample.security.SecurityUtils;
@@ -46,14 +47,18 @@ public class OperationService {
 
     private final BankAccountService bankAccountService;
 
+    private final BankAccountRepository bankAccountRepository;
+
     public OperationService(
         OperationRepository operationRepository,
         OperationMapper operationMapper,
-        BankAccountService bankAccountService
+        BankAccountService bankAccountService,
+        BankAccountRepository bankAccountRepository
     ) {
         this.operationRepository = operationRepository;
         this.operationMapper = operationMapper;
         this.bankAccountService = bankAccountService;
+        this.bankAccountRepository = bankAccountRepository;
     }
 
     /**
@@ -67,6 +72,7 @@ public class OperationService {
         LOG.debug("Request to create Operation : {}", operationDTO);
         checkCurrentUserCanUseBankAccount(operationDTO, true);
         Operation operation = operationMapper.toEntity(operationDTO);
+        linkStoredBankAccount(operation, operationDTO.getBankAccount());
         Operation savedOperation = operationRepository.save(operation);
         return operationMapper.toDto(savedOperation);
     }
@@ -86,6 +92,7 @@ public class OperationService {
         checkCurrentUserCanUseBankAccount(operationDTO, true);
 
         Operation operation = operationMapper.toEntity(operationDTO);
+        linkStoredBankAccount(operation, operationDTO.getBankAccount());
         Operation savedOperation = operationRepository.save(operation);
         return Optional.of(operationMapper.toDto(savedOperation));
     }
@@ -107,7 +114,12 @@ public class OperationService {
         checkCurrentUserCanUseBankAccount(operationDTO, false);
 
         Operation operation = existingOperation.orElseThrow();
+        // The mapper copies the plain fields only; the bank account link is changed here, and only when one was sent.
         operationMapper.partialUpdate(operation, operationDTO);
+        BankAccountDTO requestedAccount = operationDTO.getBankAccount();
+        if (requestedAccount != null && requestedAccount.getId() != null) {
+            linkStoredBankAccount(operation, requestedAccount);
+        }
         Operation savedOperation = operationRepository.save(operation);
         return Optional.of(operationMapper.toDto(savedOperation));
     }
@@ -207,6 +219,24 @@ public class OperationService {
         if (bankAccountService.findAccessibleAccount(targetAccount.getId()).isEmpty()) {
             throw new BankAccountAccessException("Bank account not found", "bankaccountnotfound");
         }
+    }
+
+    /**
+     * Points the operation at the stored bank account row with the requested id (or at no account when none was asked
+     * for).
+     * <p>
+     * The request only carries the account id (and maybe its name). Copying those request fields onto an account object
+     * would either overwrite the stored account or, since accounts have a {@code version} column, look like a stale copy
+     * to Hibernate. A reference to the stored row only sets the {@code bank_account_id} foreign key and leaves the
+     * account itself untouched.
+     */
+    private void linkStoredBankAccount(Operation operation, BankAccountDTO requestedAccount) {
+        if (requestedAccount == null || requestedAccount.getId() == null) {
+            operation.setBankAccount(null);
+            return;
+        }
+        BankAccount storedAccount = bankAccountRepository.getReferenceById(requestedAccount.getId());
+        operation.setBankAccount(storedAccount);
     }
 
     private static boolean isCurrentUserAdmin() {
