@@ -69,7 +69,7 @@ Unique `ux_user_login` and `ux_user_email` on `jhi_user` (no duplicate users); c
 
 **Q: What happens if the same POST arrives twice?**
 For users: the second registration with the same login gets 400 from the Java check, and if both arrive at the same
-instant the unique constraint rejects the second insert (that caller sees a 500, a known gap). For accounts and
+instant the unique constraint rejects the second insert (that caller gets 409 Conflict). For accounts and
 operations: two rows are created, because there is no idempotency key. The fix is an `Idempotency-Key` header stored
 with a unique constraint. [5.2, 5.3, 5.5]
 
@@ -99,8 +99,8 @@ loaded with its bank account, then `OperationRepositoryWithBagRelationshipsImpl.
 whole page in one more query (fetch-joining a many-to-many with paging would page in memory). [5.2, 5.3]
 
 **Q: What happens when you delete an account that has operations?**
-The foreign key rejects it at commit and the caller gets a 500. The code should check first and answer 409, or
-soft-delete. [5.2]
+The foreign key rejects it when the transaction commits, Spring raises a `DataIntegrityViolationException`,
+`ExceptionTranslator` answers 409 Conflict and nothing is deleted. `ReferentialIntegrityIT` proves it. [5.2]
 
 ## Caching
 
@@ -120,7 +120,7 @@ Hazelcast, or turn the L2 cache off for data that changes often.
 
 **Q: What does the client see when something fails?**
 RFC 7807 JSON from `ExceptionTranslator`: 400 for validation and business errors (with `errorKey`), 401, 403, 409 for
-concurrency failures, 500 for everything else (database down, constraint violations). In prod the 500 detail is hidden.
+concurrency failures and database constraint violations, 500 for everything else (for example database down). In prod the 500 detail is hidden.
 [6]
 
 **Q: What if the mail server is down during registration?**
@@ -147,7 +147,9 @@ Liquibase changelogs and queries are checked on the production database engine.
 
 **Q: What would you do next?**
 
-1. `@Version` on `BankAccount` and `Operation`. 2. Update the balance atomically when an operation is booked.
-2. Idempotency keys on POST. 4. 409 instead of 500 for foreign key and unique violations. 5. Refresh tokens and a rate
-   limit on login. 6. Deployment: Jib image to a registry, managed MySQL, JWT secret from a secrets manager, deploy job
-   gated on CI. [8]
+- `@Version` on `BankAccount` and `Operation` (optimistic locking).
+- Update the balance atomically when an operation is booked.
+- Idempotency keys on POST requests.
+- Clear messages for constraint conflicts (say which rows still use the one being deleted).
+- Refresh tokens and a rate limit on login.
+- Deployment: Jib image to a registry, managed MySQL, JWT secret from a secrets manager, deploy job gated on CI. [8]

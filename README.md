@@ -427,9 +427,10 @@ from Ehcache. List queries are not cached (no query cache). _Gap:_ no paging on 
 
 - _Idempotency:_ an admin deleting a missing id also gets 204 (Spring Data ignores a missing id), so a repeated DELETE
   is harmless.
-- _Referential integrity (gap):_ if the account still has operations, the foreign key `operation.bank_account_id` makes
-  the database reject the delete when the transaction commits. The code does not check this first, so the caller gets a
-  **500** instead of a clear 409.
+- _Referential integrity:_ if the account still has operations, the foreign key `operation.bank_account_id` makes the
+  database reject the delete when the transaction commits. Spring turns that into a `DataIntegrityViolationException`,
+  `ExceptionTranslator` answers **409 Conflict**, and the account stays as it was (the transaction rolls back). Delete
+  the operations first. `ReferentialIntegrityIT` proves this.
 
 ### 5.3 Operations: /api/operations
 
@@ -552,7 +553,7 @@ Classes: `LabelResource` -> `LabelRepository` -> table `label` (no service, see 
 **Interview angles:** _Security gap:_ any user can rename or delete a label that other users' operations use. If labels
 should be private, add a `user_id` column and the same ownership check as for accounts. _Duplicates:_ no unique
 constraint on `label.label`, so "Food" can exist twice. _Delete:_ a label still attached to an operation is rejected by
-the foreign key in `rel_operation__label` (500, no friendly message).
+the foreign key in `rel_operation__label`, and the API answers 409 Conflict (`ReferentialIntegrityIT`).
 
 ### 5.5 The logged-in user's own account: AccountResource
 
@@ -577,8 +578,9 @@ logged and does not fail the request.
   old row is deleted (`removeNonActivatedUser()`, with a `flush()` so the DELETE reaches the database before the INSERT)
   and the name is reused.
 - _Concurrency:_ two sign-ups with the same login at the same moment can both pass the Java check. The unique constraint
-  `ux_user_login` makes the second INSERT fail, so two users never share a login. That second caller gets a 500 instead
-  of a clean 400 (gap: catch `DataIntegrityViolationException` and answer 400).
+  `ux_user_login` makes the second INSERT fail, so two users never share a login. That second caller gets **409
+  Conflict** (`ExceptionTranslator` maps `DataIntegrityViolationException` to 409), not a clean "login already used"
+  message.
 - _Housekeeping:_ `UserService.removeNotActivatedUsers()` runs every night at 01:00 (`@Scheduled`) and deletes
   registrations older than 3 days that were never activated.
 - _Caching:_ every change calls `clearUserCaches()`, so the login cache never serves an old password hash.
@@ -589,13 +591,13 @@ logged and does not fail the request.
 **Who:** `ROLE_ADMIN` only, enforced twice: by the URL rule `/api/admin/**` in `SecurityConfiguration` **and** by
 `@PreAuthorize("hasAuthority(\"ROLE_ADMIN\")")` on each method. A regular user gets **403**.
 
-| Endpoint                               | Flow                                                                                                     | Notes                                                                                        |
-| -------------------------------------- | -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `POST /api/admin/users`                | `createUser()` -> login/e-mail checks -> `UserService.createUser()` -> `MailService.sendCreationEmail()` | 201. Activated at once, with a random password and a reset key to choose their own.          |
-| `PUT /api/admin/users` (or `/{login}`) | `updateUser()` -> duplicate e-mail/login checks -> `UserService.updateUser(AdminUserDTO)`                | 200 or 404. Roles are replaced. Caches cleared before and after the change.                  |
-| `GET /api/admin/users`                 | `getAllUsers()` -> `UserService.getAllManagedUsers()`                                                    | Paged. Sorting only on whitelisted fields (`ALLOWED_ORDERED_PROPERTIES`), otherwise 400.     |
-| `GET /api/admin/users/{login}`         | `getUser()` -> `UserService.getUserWithAuthoritiesByLogin()`                                             | 200 or 404. `login` must match `Constants.LOGIN_REGEX`.                                      |
-| `DELETE /api/admin/users/{login}`      | `deleteUser()` -> `UserService.deleteUser()`                                                             | 204. Fails at the database if the user still owns bank accounts (FK `bank_account.user_id`). |
+| Endpoint                               | Flow                                                                                                     | Notes                                                                                    |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `POST /api/admin/users`                | `createUser()` -> login/e-mail checks -> `UserService.createUser()` -> `MailService.sendCreationEmail()` | 201. Activated at once, with a random password and a reset key to choose their own.      |
+| `PUT /api/admin/users` (or `/{login}`) | `updateUser()` -> duplicate e-mail/login checks -> `UserService.updateUser(AdminUserDTO)`                | 200 or 404. Roles are replaced. Caches cleared before and after the change.              |
+| `GET /api/admin/users`                 | `getAllUsers()` -> `UserService.getAllManagedUsers()`                                                    | Paged. Sorting only on whitelisted fields (`ALLOWED_ORDERED_PROPERTIES`), otherwise 400. |
+| `GET /api/admin/users/{login}`         | `getUser()` -> `UserService.getUserWithAuthoritiesByLogin()`                                             | 200 or 404. `login` must match `Constants.LOGIN_REGEX`.                                  |
+| `DELETE /api/admin/users/{login}`      | `deleteUser()` -> `UserService.deleteUser()`                                                             | 204. 409 if the user still owns bank accounts (FK `bank_account.user_id`).               |
 
 **Other user endpoints:**
 
@@ -637,7 +639,8 @@ logged and does not fail the request.
 | `BadCredentialsException`                                   | 401                                                              |
 | `AccessDeniedException`                                     | 403                                                              |
 | `ConcurrencyFailureException` (for example optimistic lock) | 409                                                              |
-| anything else (database down, foreign key violation, ...)   | 500; in prod the detail is hidden ("Failure during data access") |
+| `DataIntegrityViolationException` (unique or foreign key)   | 409                                                              |
+| anything else (database down, ...)                          | 500; in prod the detail is hidden ("Failure during data access") |
 
 Services never throw web exceptions (ArchUnit forbids it). `BankAccountAccessException` carries an error key and the
 controllers turn it into a `BadRequestAlertException`.
@@ -719,6 +722,7 @@ docker compose -f src/main/docker/app.yml up -d
 | New accounts belong to the caller; a user cannot transfer ownership                                       | `BankAccountOwnershipIT`                                          |
 | Operations are limited to the owner of their account; no booking on, or moving to, someone else's account | `OperationOwnershipIT`                                            |
 | 401 without a token, 403 for the wrong role, public endpoints stay public                                 | `AccessRulesIT`                                                   |
+| Deleting a row that is still referenced (account with operations, label in use) answers 409, not 500      | `ReferentialIntegrityIT`                                          |
 | CRUD, validation (`@NotNull`, `@Size`) and paging of the entities                                         | `BankAccountResourceIT`, `OperationResourceIT`, `LabelResourceIT` |
 | Login returns a JWT; a wrong password gives 401                                                           | `AuthenticateControllerIT`                                        |
 | Expired, wrongly signed and malformed tokens are rejected and counted                                     | `TokenAuthenticationIT`, `TokenAuthenticationSecurityMetersIT`    |
@@ -749,7 +753,7 @@ Say these openly in an interview; each one has a known fix.
 | Balance              | Booking an operation does not change `bank_account.balance`; the balance is edited directly via PUT/PATCH | Update it in `OperationService.create()` with an atomic SQL update or a row lock      |
 | Concurrent updates   | No `@Version` column, so concurrent PUT/PATCH on one row is last-write-wins (lost update)                 | Add `@Version`; `ExceptionTranslator` already answers 409 for the resulting exception |
 | Duplicate POSTs      | No idempotency key; a retried POST creates a second account or operation                                  | `Idempotency-Key` header saved in a table with a unique constraint                    |
-| Delete with children | Deleting an account that has operations, a label in use or a user with accounts fails at the FK with 500  | Check first and answer 409, or soft-delete                                            |
+| Delete with children | Deleting an account that has operations, a label in use or a user with accounts is refused with 409       | Return a message that says what still uses the row, or soft-delete                    |
 | Labels               | Shared by all users; any user can rename or delete any label; duplicates allowed                          | Owner column or admin-only writes; unique constraint on the text                      |
 | Tokens               | No refresh token, no revocation; a password change does not log out other sessions                        | Short-lived access token plus refresh token with rotation, or a deny-list             |
 | Rate limiting        | None, also not on `/api/authenticate`                                                                     | Bucket4j filter or a gateway rule                                                     |
