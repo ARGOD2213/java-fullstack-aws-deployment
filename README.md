@@ -88,6 +88,8 @@ docker compose -f src/main/docker/app.yml up -d
 
 Cypress end-to-end tests are not part of CI yet.
 
+Design notes and common interview questions about this project are in [docs/INTERVIEW-NOTES.md](docs/INTERVIEW-NOTES.md).
+
 ---
 
 ## JHipster reference
