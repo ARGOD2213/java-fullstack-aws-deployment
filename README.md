@@ -199,6 +199,7 @@ erDiagram
         bigint id PK
         varchar name
         decimal balance
+        bigint version
         bigint user_id FK
     }
     OPERATION {
@@ -221,15 +222,15 @@ erDiagram
     }
 ```
 
-| Table                  | Key columns                                                                            | Constraints and why they exist                                                                                                                                                                                                |
-| ---------------------- | -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `jhi_user`             | `login`, `email`, `password_hash` (BCrypt), `activated`, `activation_key`, `reset_key` | **Unique `ux_user_login` and `ux_user_email`** = duplicate protection. Even if two sign-ups with the same login get past the Java check at the same moment, the database rejects the second insert.                           |
-| `jhi_authority`        | `name` (primary key, e.g. `ROLE_ADMIN`)                                                | The role name is the primary key, so a role cannot exist twice.                                                                                                                                                               |
-| `jhi_user_authority`   | `user_id`, `authority_name`                                                            | **Composite primary key (user_id, authority_name)**: a user cannot get the same role twice. Foreign keys to both tables.                                                                                                      |
-| `bank_account`         | `name` (not null), `balance` decimal(21,2) (not null), `user_id`                       | **FK `user_id` -> `jhi_user`**: an account can only point to a real user, and a user who still owns accounts cannot be deleted. `decimal`, not float, so money is exact. No unique constraint: two accounts may share a name. |
-| `operation`            | `date` (not null), `description`, `amount` decimal(21,2) (not null), `bank_account_id` | **FK `bank_account_id` -> `bank_account`**: an operation cannot point to a missing account, and an account that still has operations cannot be deleted.                                                                       |
-| `label`                | `label` (not null; at least 3 characters, checked by `@Size` in Java)                  | No unique constraint, so two labels with the same text are allowed.                                                                                                                                                           |
-| `rel_operation__label` | `operation_id`, `label_id`                                                             | **Composite primary key (operation_id, label_id)**: the same label cannot be attached twice to one operation. Foreign keys to both tables.                                                                                    |
+| Table                  | Key columns                                                                            | Constraints and why they exist                                                                                                                                                                                                                                                        |
+| ---------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `jhi_user`             | `login`, `email`, `password_hash` (BCrypt), `activated`, `activation_key`, `reset_key` | **Unique `ux_user_login` and `ux_user_email`** = duplicate protection. Even if two sign-ups with the same login get past the Java check at the same moment, the database rejects the second insert.                                                                                   |
+| `jhi_authority`        | `name` (primary key, e.g. `ROLE_ADMIN`)                                                | The role name is the primary key, so a role cannot exist twice.                                                                                                                                                                                                                       |
+| `jhi_user_authority`   | `user_id`, `authority_name`                                                            | **Composite primary key (user_id, authority_name)**: a user cannot get the same role twice. Foreign keys to both tables.                                                                                                                                                              |
+| `bank_account`         | `name` (not null), `balance` decimal(21,2) (not null), `version` (not null), `user_id` | **FK `user_id` -> `jhi_user`**: an account can only point to a real user, and a user who still owns accounts cannot be deleted. `decimal`, not float, so money is exact. No unique constraint: two accounts may share a name. `version` is the optimistic lock counter (section 5.2). |
+| `operation`            | `date` (not null), `description`, `amount` decimal(21,2) (not null), `bank_account_id` | **FK `bank_account_id` -> `bank_account`**: an operation cannot point to a missing account, and an account that still has operations cannot be deleted.                                                                                                                               |
+| `label`                | `label` (not null; at least 3 characters, checked by `@Size` in Java)                  | No unique constraint, so two labels with the same text are allowed.                                                                                                                                                                                                                   |
+| `rel_operation__label` | `operation_id`, `label_id`                                                             | **Composite primary key (operation_id, label_id)**: the same label cannot be attached twice to one operation. Foreign keys to both tables.                                                                                                                                            |
 
 **Indexes.** Primary keys and unique constraints are indexed. The changelogs declare no other indexes. MySQL (InnoDB)
 creates an index for every foreign key column on its own, which covers the lookups this app does (`bank_account.user_id`,
@@ -328,7 +329,7 @@ answer is "not found" (404, or 400 `idnotfound` on updates) and not 403, so nobo
 Response `201 Created`, header `Location: /api/bank-accounts/1501`:
 
 ```json
-{ "id": 1501, "name": "Checking", "balance": 100.0, "user": { "id": 1100, "login": "user" } }
+{ "id": 1501, "name": "Checking", "balance": 100.0, "version": 0, "user": { "id": 1100, "login": "user" } }
 ```
 
 **Flow:** `BankAccountResource.createBankAccount()` -> `BankAccountService.create()` -> `BankAccountRepository.save()`
@@ -356,22 +357,31 @@ Response `201 Created`, header `Location: /api/bank-accounts/1501`:
 **Who:** the owner, or an admin.
 
 **Flow:** `BankAccountResource.updateBankAccount()` -> `checkIdInPathMatchesBody()` -> `BankAccountService.update()`
--> `findAccessibleAccount()` -> `BankAccountRepository.save()` -> `update bank_account`.
+-> `findAccessibleAccount()` -> `checkVersionIsCurrent()` -> `BankAccountRepository.saveAndFlush()` ->
+`update bank_account ... where id = ? and version = ?`.
 
 1. `@Valid` body check, then `checkIdInPathMatchesBody()`: no id in the body -> 400 `idnull`; URL id different from body
    id -> 400 `idinvalid`.
 2. `findAccessibleAccount(id)` is empty -> the service returns `Optional.empty()` -> the controller answers **400**
    `idnotfound` (same answer for "does not exist" and "not yours").
-3. For a non-admin the owner is set back to the caller, so a user cannot hand their account to someone else.
-4. `save()` writes the new state; 200 with the saved DTO.
+3. `checkVersionIsCurrent()`: the body carries the `version` the client last read. If it is not the stored version,
+   someone else changed the account in between -> `ObjectOptimisticLockingFailureException` -> **409 Conflict**. A body
+   without `version` skips this check (older clients keep working).
+4. For a non-admin the owner is set back to the caller, so a user cannot hand their account to someone else.
+5. `saveAndFlush()` writes the new state; Hibernate adds `version = version + 1` to the update. 200 with the saved DTO,
+   which carries the new version.
 
 **Interview angles:**
 
-- _Concurrency (lost update):_ there is **no `@Version` column**, so two PUTs on the same account at the same time are
-  "last write wins". Example: two browser tabs both show balance 100; one saves 150, the other saves 80; the 150 is lost
-  without any error. Fix: add `@Version` (optimistic locking). Hibernate then adds `where version = ?` to the UPDATE, the
-  slower request gets an `ObjectOptimisticLockingFailureException`, and `ExceptionTranslator.getMappedStatus()` already
-  maps every `ConcurrencyFailureException` to **409 Conflict** (message key `error.concurrencyFailure`).
+- _Concurrency (lost update):_ `BankAccount` has a **`@Version` column (optimistic locking)**. Example: two browser
+  tabs both show balance 100 at version 0. One saves 150 -> the row becomes version 1. The other saves 80 with version 0
+  -> **409 Conflict** (message key `error.concurrencyFailure`), and the 150 is kept. The check works on two levels: the
+  service compares the version from the request with the stored one (`checkVersionIsCurrent()`), and Hibernate's
+  `where version = ?` on the UPDATE catches the case where two requests pass that check at the same moment (the second
+  update matches 0 rows). Both end up as a `ConcurrencyFailureException`, which `ExceptionTranslator.getMappedStatus()`
+  maps to 409. The client should reload the account and try again. `BankAccountOptimisticLockingIT` proves it.
+  Optimistic, not pessimistic, because conflicting edits of one account are rare and no row lock is held between the
+  read and the write.
 - _Idempotency:_ PUT is idempotent here: the same body sent twice gives the same final row.
 - _Transactions:_ the ownership check and the write happen in the same service transaction.
 
@@ -384,14 +394,16 @@ Response `201 Created`, header `Location: /api/bank-accounts/1501`:
 ```
 
 **Flow:** `BankAccountResource.partialUpdateBankAccount()` -> `BankAccountService.partialUpdate()` ->
-`findAccessibleAccount()` -> `BankAccountMapper.partialUpdate()` -> `BankAccountRepository.save()`.
+`findAccessibleAccount()` -> `checkVersionIsCurrent()` -> `BankAccountMapper.partialUpdate()` ->
+`BankAccountRepository.saveAndFlush()`.
 
 1. Same id checks as PUT (no `@Valid`, because a PATCH may leave fields out).
 2. Not accessible -> 400 `idnotfound`.
 3. For a non-admin, `user` in the body is set to null; the mapper skips null fields, so the owner never changes.
-4. The mapper copies only the non-null fields onto the loaded entity; save; 200.
+4. If the body has a `version` that is not the stored one -> **409 Conflict**, as for PUT.
+5. The mapper copies only the non-null fields onto the loaded entity; save; 200.
 
-**Interview angles:** same lost-update risk as PUT. A PATCH cannot set a field to null (null means "leave it").
+**Interview angles:** same optimistic locking as PUT. A PATCH cannot set a field to null (null means "leave it").
 
 #### GET /api/bank-accounts (list)
 
@@ -480,8 +492,12 @@ Response `201 Created` with the saved operation (bank account shown as `{id, nam
 - _Concurrency:_ two operations booked at the same moment on one account are two separate inserts; they do not clash,
   because nothing updates the account row. If booking **did** update the balance, the code would need one of: an atomic
   SQL update (`update bank_account set balance = balance + :amount where id = :id`), a pessimistic lock
-  (`@Lock(LockModeType.PESSIMISTIC_WRITE)` = `select ... for update` on the account row first), or `@Version` plus a
-  retry. Without one of them, two parallel "read balance, add amount, save" requests lose one update.
+  (`@Lock(LockModeType.PESSIMISTIC_WRITE)` = `select ... for update` on the account row first), or the existing
+  `@Version` plus a retry. Because the account already has `@Version`, a plain "read balance, add amount, save" would
+  not lose an update silently: the slower request would fail with 409 and would have to be retried. For a busy account
+  the atomic SQL update is the better choice, because it never fails and needs no retry.
+- _Account fields in the request:_ only the account id is used; the operation is linked to the stored account row, so
+  sending a different account name or balance inside an operation changes nothing (`OperationKeepsBankAccountIT`).
 - _Transactions:_ the account check and the inserts share one transaction (`OperationService` is `@Transactional`). If
   the label insert fails, the operation insert is rolled back too.
 - _Validation gap:_ any amount is accepted, including 0; there is no "enough money" check.
@@ -501,10 +517,14 @@ Response `201 Created` with the saved operation (bank account shown as `{id, nam
 2. Operation missing or on someone else's account -> 400 `idnotfound`.
 3. If the body names a bank account, it must be the caller's own, otherwise 400 `bankaccountnotfound`. This stops a user
    from moving their operation onto another customer's account. In a PATCH, no bank account means "keep the current one".
-4. Save; 200.
+4. The operation is linked to the **stored** account row by id (`linkStoredBankAccount()`, which uses
+   `BankAccountRepository.getReferenceById()`). The account fields inside the request (name, balance, version) are
+   ignored, so an operation request can never rename an account or change its balance. `OperationKeepsBankAccountIT`
+   proves it.
+5. Save; 200.
 
-**Interview angles:** no `@Version`, so concurrent edits are last-write-wins (same fix as for accounts). A PUT replaces
-the whole label list.
+**Interview angles:** `Operation` has no `@Version`, so concurrent edits of one operation are last-write-wins (the fix
+would be the same `@Version` as on accounts). A PUT replaces the whole label list.
 
 #### GET /api/operations (paged list)
 
@@ -723,6 +743,8 @@ docker compose -f src/main/docker/app.yml up -d
 | Operations are limited to the owner of their account; no booking on, or moving to, someone else's account | `OperationOwnershipIT`                                            |
 | 401 without a token, 403 for the wrong role, public endpoints stay public                                 | `AccessRulesIT`                                                   |
 | Deleting a row that is still referenced (account with operations, label in use) answers 409, not 500      | `ReferentialIntegrityIT`                                          |
+| An update of a bank account based on an old version answers 409 and keeps the newer change                | `BankAccountOptimisticLockingIT`                                  |
+| Saving an operation never changes the linked account's name, balance or version                           | `OperationKeepsBankAccountIT`                                     |
 | CRUD, validation (`@NotNull`, `@Size`) and paging of the entities                                         | `BankAccountResourceIT`, `OperationResourceIT`, `LabelResourceIT` |
 | Login returns a JWT; a wrong password gives 401                                                           | `AuthenticateControllerIT`                                        |
 | Expired, wrongly signed and malformed tokens are rejected and counted                                     | `TokenAuthenticationIT`, `TokenAuthenticationSecurityMetersIT`    |
@@ -748,20 +770,20 @@ No secrets are needed: the tests use the sample JWT key and throwaway databases.
 
 Say these openly in an interview; each one has a known fix.
 
-| Topic                | What the code does today                                                                                  | Fix                                                                                   |
-| -------------------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| Balance              | Booking an operation does not change `bank_account.balance`; the balance is edited directly via PUT/PATCH | Update it in `OperationService.create()` with an atomic SQL update or a row lock      |
-| Concurrent updates   | No `@Version` column, so concurrent PUT/PATCH on one row is last-write-wins (lost update)                 | Add `@Version`; `ExceptionTranslator` already answers 409 for the resulting exception |
-| Duplicate POSTs      | No idempotency key; a retried POST creates a second account or operation                                  | `Idempotency-Key` header saved in a table with a unique constraint                    |
-| Delete with children | Deleting an account that has operations, a label in use or a user with accounts is refused with 409       | Return a message that says what still uses the row, or soft-delete                    |
-| Labels               | Shared by all users; any user can rename or delete any label; duplicates allowed                          | Owner column or admin-only writes; unique constraint on the text                      |
-| Tokens               | No refresh token, no revocation; a password change does not log out other sessions                        | Short-lived access token plus refresh token with rotation, or a deny-list             |
-| Rate limiting        | None, also not on `/api/authenticate`                                                                     | Bucket4j filter or a gateway rule                                                     |
-| Business validation  | Any amount is accepted (0, huge, negative); no "enough money" check                                       | Checks in `OperationService`                                                          |
-| Audit                | Only `jhi_user` has created/modified columns; no audit trail for money movements                          | Audit columns, or an append-only ledger table                                         |
-| Paging               | `GET /api/bank-accounts` and `GET /api/labels` return every row                                           | Take a `Pageable` like `GET /api/operations`                                          |
-| Cache in a cluster   | Ehcache is local to one JVM                                                                               | Distributed cache, or no L2 cache for data that changes often                         |
-| Deployment           | No cloud infrastructure code; CI does not deploy                                                          | Jib image to a registry, managed MySQL, JWT secret from a secrets manager             |
+| Topic                | What the code does today                                                                                  | Fix                                                                              |
+| -------------------- | --------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| Balance              | Booking an operation does not change `bank_account.balance`; the balance is edited directly via PUT/PATCH | Update it in `OperationService.create()` with an atomic SQL update or a row lock |
+| Concurrent updates   | Bank accounts have `@Version` (stale update -> 409). Operations and labels do not: last-write-wins        | Add `@Version` to `Operation` and `Label` the same way                           |
+| Duplicate POSTs      | No idempotency key; a retried POST creates a second account or operation                                  | `Idempotency-Key` header saved in a table with a unique constraint               |
+| Delete with children | Deleting an account that has operations, a label in use or a user with accounts is refused with 409       | Return a message that says what still uses the row, or soft-delete               |
+| Labels               | Shared by all users; any user can rename or delete any label; duplicates allowed                          | Owner column or admin-only writes; unique constraint on the text                 |
+| Tokens               | No refresh token, no revocation; a password change does not log out other sessions                        | Short-lived access token plus refresh token with rotation, or a deny-list        |
+| Rate limiting        | None, also not on `/api/authenticate`                                                                     | Bucket4j filter or a gateway rule                                                |
+| Business validation  | Any amount is accepted (0, huge, negative); no "enough money" check                                       | Checks in `OperationService`                                                     |
+| Audit                | Only `jhi_user` has created/modified columns; no audit trail for money movements                          | Audit columns, or an append-only ledger table                                    |
+| Paging               | `GET /api/bank-accounts` and `GET /api/labels` return every row                                           | Take a `Pageable` like `GET /api/operations`                                     |
+| Cache in a cluster   | Ehcache is local to one JVM                                                                               | Distributed cache, or no L2 cache for data that changes often                    |
+| Deployment           | No cloud infrastructure code; CI does not deploy                                                          | Jib image to a registry, managed MySQL, JWT secret from a secrets manager        |
 
 ---
 

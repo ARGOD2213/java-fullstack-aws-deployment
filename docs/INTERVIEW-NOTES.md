@@ -74,14 +74,24 @@ operations: two rows are created, because there is no idempotency key. The fix i
 with a unique constraint. [5.2, 5.3, 5.5]
 
 **Q: Two requests update the same bank account at the same time. What happens?**
-Last write wins: there is no `@Version` column, so one update can be lost silently. Fix: add `@Version` (optimistic
-locking); Hibernate adds `where version = ?`, the loser gets an optimistic lock exception, and `ExceptionTranslator`
-already maps `ConcurrencyFailureException` to 409 Conflict. [5.2]
+`BankAccount` has a `@Version` column (optimistic locking). Each response carries the version; the client sends it back
+on PUT/PATCH. If it is old, `BankAccountService.checkVersionIsCurrent()` refuses the update, and if two requests pass
+that check at the same instant, Hibernate's `where version = ?` catches the second one. Both cases end as a
+`ConcurrencyFailureException`, which `ExceptionTranslator` maps to 409 Conflict; the newer change is kept and the client
+reloads. `BankAccountOptimisticLockingIT` proves it. Operations and labels have no `@Version` yet (last write wins). [5.2,
+8]
 
 **Q: Two operations are booked on one account at the same moment. Is the balance safe?**
 In this code booking an operation does not touch the balance at all (it is a separate field), so the two inserts do not
 clash. If booking updated the balance, use one of: an atomic `update ... set balance = balance + :amount`, a pessimistic
-lock (`select ... for update`), or `@Version` plus retry. Plain "read, add, save" would lose updates. [5.3, 8]
+lock (`select ... for update`), or the existing `@Version` plus a retry. With `@Version` already on the account, a
+plain "read, add, save" would not lose an update silently, but the slower request would get 409 and need a retry, so
+for a busy account the atomic update is better. [5.3, 8]
+
+**Q: Can an operation request change the account it points to?**
+No. `OperationService.linkStoredBankAccount()` links the operation to the stored account row by id
+(`getReferenceById()`); the account name, balance or version inside the request are ignored. `OperationKeepsBankAccountIT`
+proves it. [5.3]
 
 **Q: Optimistic or pessimistic locking, which would you pick?**
 Optimistic (`@Version`) when conflicts are rare, like profile edits: no lock is held, the loser retries. Pessimistic
@@ -147,7 +157,7 @@ Liquibase changelogs and queries are checked on the production database engine.
 
 **Q: What would you do next?**
 
-- `@Version` on `BankAccount` and `Operation` (optimistic locking).
+- `@Version` on `Operation` and `Label` too (accounts already have it).
 - Update the balance atomically when an operation is booked.
 - Idempotency keys on POST requests.
 - Clear messages for constraint conflicts (say which rows still use the one being deleted).
