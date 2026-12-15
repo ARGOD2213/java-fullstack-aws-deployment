@@ -1,7 +1,11 @@
 package io.github.jhipster.sample.web.rest;
 
 import io.github.jhipster.sample.domain.BankAccount;
+import io.github.jhipster.sample.domain.User;
 import io.github.jhipster.sample.repository.BankAccountRepository;
+import io.github.jhipster.sample.repository.UserRepository;
+import io.github.jhipster.sample.security.AuthoritiesConstants;
+import io.github.jhipster.sample.security.SecurityUtils;
 import io.github.jhipster.sample.service.dto.BankAccountDTO;
 import io.github.jhipster.sample.service.mapper.BankAccountMapper;
 import io.github.jhipster.sample.web.rest.errors.BadRequestAlertException;
@@ -23,6 +27,10 @@ import tech.jhipster.web.util.ResponseUtil;
 
 /**
  * REST controller for managing {@link io.github.jhipster.sample.domain.BankAccount}.
+ *
+ * <p>Ownership rule: a user with {@code ROLE_ADMIN} can manage every account. Any other user only sees and changes
+ * accounts that belong to them, and accounts they create are always assigned to them. Accounts owned by someone else
+ * are reported as not found, so their existence is not revealed.
  */
 @RestController
 @RequestMapping("/api/bank-accounts")
@@ -40,9 +48,36 @@ public class BankAccountResource {
 
     private final BankAccountMapper bankAccountMapper;
 
-    public BankAccountResource(BankAccountRepository bankAccountRepository, BankAccountMapper bankAccountMapper) {
+    private final UserRepository userRepository;
+
+    public BankAccountResource(
+        BankAccountRepository bankAccountRepository,
+        BankAccountMapper bankAccountMapper,
+        UserRepository userRepository
+    ) {
         this.bankAccountRepository = bankAccountRepository;
         this.bankAccountMapper = bankAccountMapper;
+        this.userRepository = userRepository;
+    }
+
+    private static boolean isAdmin() {
+        return SecurityUtils.hasCurrentUserThisAuthority(AuthoritiesConstants.ADMIN);
+    }
+
+    private static boolean isOwnedByCurrentUser(BankAccount bankAccount) {
+        User owner = bankAccount.getUser();
+        return owner != null && SecurityUtils.getCurrentUserLogin().filter(login -> login.equals(owner.getLogin())).isPresent();
+    }
+
+    /** Loads an account the current user may access: any account for admins, only their own otherwise. */
+    private Optional<BankAccount> findAccessible(Long id) {
+        return bankAccountRepository.findOneWithEagerRelationships(id).filter(account -> isAdmin() || isOwnedByCurrentUser(account));
+    }
+
+    private User currentUser() {
+        return SecurityUtils.getCurrentUserLogin()
+            .flatMap(userRepository::findOneByLogin)
+            .orElseThrow(() -> new BadRequestAlertException("Current user not found", ENTITY_NAME, "usernotfound"));
     }
 
     /**
@@ -59,6 +94,10 @@ public class BankAccountResource {
             throw new BadRequestAlertException("A new bankAccount cannot already have an ID", ENTITY_NAME, "idexists");
         }
         BankAccount bankAccount = bankAccountMapper.toEntity(bankAccountDTO);
+        if (!isAdmin()) {
+            // Regular users can only open accounts for themselves, whatever the request says.
+            bankAccount.setUser(currentUser());
+        }
         bankAccount = bankAccountRepository.save(bankAccount);
         bankAccountDTO = bankAccountMapper.toDto(bankAccount);
         return ResponseEntity.created(new URI("/api/bank-accounts/" + bankAccountDTO.getId()))
@@ -89,11 +128,15 @@ public class BankAccountResource {
             throw new BadRequestAlertException("Invalid ID", ENTITY_NAME, "idinvalid");
         }
 
-        if (!bankAccountRepository.existsById(id)) {
+        if (findAccessible(id).isEmpty()) {
             throw new BadRequestAlertException("Entity not found", ENTITY_NAME, "idnotfound");
         }
 
         BankAccount bankAccount = bankAccountMapper.toEntity(bankAccountDTO);
+        if (!isAdmin()) {
+            // Ownership cannot be transferred by a regular user.
+            bankAccount.setUser(currentUser());
+        }
         bankAccount = bankAccountRepository.save(bankAccount);
         bankAccountDTO = bankAccountMapper.toDto(bankAccount);
         return ResponseEntity.ok()
@@ -125,12 +168,16 @@ public class BankAccountResource {
             throw new BadRequestAlertException("Invalid ID", ENTITY_NAME, "idinvalid");
         }
 
-        if (!bankAccountRepository.existsById(id)) {
+        Optional<BankAccount> accessible = findAccessible(id);
+        if (accessible.isEmpty()) {
             throw new BadRequestAlertException("Entity not found", ENTITY_NAME, "idnotfound");
         }
+        if (!isAdmin()) {
+            // Ownership cannot be transferred by a regular user.
+            bankAccountDTO.setUser(null);
+        }
 
-        Optional<BankAccountDTO> result = bankAccountRepository
-            .findById(bankAccountDTO.getId())
+        Optional<BankAccountDTO> result = accessible
             .map(existingBankAccount -> {
                 bankAccountMapper.partialUpdate(existingBankAccount, bankAccountDTO);
 
@@ -156,7 +203,7 @@ public class BankAccountResource {
         @RequestParam(name = "eagerload", required = false, defaultValue = "true") boolean eagerload
     ) {
         LOG.debug("REST request to get all BankAccounts");
-        List<BankAccount> bankAccounts = bankAccountRepository.findAll();
+        List<BankAccount> bankAccounts = isAdmin() ? bankAccountRepository.findAll() : bankAccountRepository.findByUserIsCurrentUser();
         return bankAccountMapper.toDto(bankAccounts);
     }
 
@@ -169,7 +216,7 @@ public class BankAccountResource {
     @GetMapping("/{id}")
     public ResponseEntity<BankAccountDTO> getBankAccount(@PathVariable("id") Long id) {
         LOG.debug("REST request to get BankAccount : {}", id);
-        Optional<BankAccountDTO> bankAccountDTO = bankAccountRepository.findOneWithEagerRelationships(id).map(bankAccountMapper::toDto);
+        Optional<BankAccountDTO> bankAccountDTO = findAccessible(id).map(bankAccountMapper::toDto);
         return ResponseUtil.wrapOrNotFound(bankAccountDTO);
     }
 
@@ -182,6 +229,9 @@ public class BankAccountResource {
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> deleteBankAccount(@PathVariable("id") Long id) {
         LOG.debug("REST request to delete BankAccount : {}", id);
+        if (!isAdmin() && findAccessible(id).isEmpty()) {
+            return ResponseEntity.notFound().build();
+        }
         bankAccountRepository.deleteById(id);
         return ResponseEntity.noContent()
             .headers(HeaderUtil.createEntityDeletionAlert(applicationName, true, ENTITY_NAME, id.toString()))

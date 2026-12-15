@@ -14,6 +14,7 @@ import io.github.jhipster.sample.IntegrationTest;
 import io.github.jhipster.sample.domain.BankAccount;
 import io.github.jhipster.sample.repository.BankAccountRepository;
 import io.github.jhipster.sample.repository.UserRepository;
+import io.github.jhipster.sample.security.AuthoritiesConstants;
 import io.github.jhipster.sample.service.dto.BankAccountDTO;
 import io.github.jhipster.sample.service.mapper.BankAccountMapper;
 import jakarta.persistence.EntityManager;
@@ -42,7 +43,9 @@ import org.springframework.transaction.annotation.Transactional;
 @IntegrationTest
 @ExtendWith(MockitoExtension.class)
 @AutoConfigureMockMvc
-@WithMockUser
+// CRUD behaviour is tested as an administrator, who may manage every account.
+// Ownership rules for regular users are covered by BankAccountOwnershipIT.
+@WithMockUser(authorities = AuthoritiesConstants.ADMIN)
 class BankAccountResourceIT {
 
     private static final String DEFAULT_NAME = "AAAAAAAAAA";
