@@ -23,6 +23,10 @@ import tech.jhipster.web.util.ResponseUtil;
 
 /**
  * REST controller for managing {@link io.github.jhipster.sample.domain.Label}.
+ *
+ * <p>Labels are shared tags (for example "groceries") that any logged-in user can read and attach to their operations.
+ * They have no owner and no business rules, so this controller calls {@link LabelRepository} directly instead of going
+ * through a service class. The class level {@link Transactional} gives each request its own database transaction.
  */
 @RestController
 @RequestMapping("/api/labels")
@@ -125,24 +129,19 @@ public class LabelResource {
             throw new BadRequestAlertException("Invalid ID", ENTITY_NAME, "idinvalid");
         }
 
-        if (!labelRepository.existsById(id)) {
+        Optional<Label> existingLabel = labelRepository.findById(id);
+        if (existingLabel.isEmpty()) {
             throw new BadRequestAlertException("Entity not found", ENTITY_NAME, "idnotfound");
         }
 
-        Optional<LabelDTO> result = labelRepository
-            .findById(labelDTO.getId())
-            .map(existingLabel -> {
-                labelMapper.partialUpdate(existingLabel, labelDTO);
+        // Copy only the fields that are not null in the request onto the stored label, then save it.
+        Label label = existingLabel.orElseThrow();
+        labelMapper.partialUpdate(label, labelDTO);
+        Label savedLabel = labelRepository.save(label);
 
-                return existingLabel;
-            })
-            .map(labelRepository::save)
-            .map(labelMapper::toDto);
-
-        return ResponseUtil.wrapOrNotFound(
-            result,
-            HeaderUtil.createEntityUpdateAlert(applicationName, true, ENTITY_NAME, labelDTO.getId().toString())
-        );
+        return ResponseEntity.ok()
+            .headers(HeaderUtil.createEntityUpdateAlert(applicationName, true, ENTITY_NAME, labelDTO.getId().toString()))
+            .body(labelMapper.toDto(savedLabel));
     }
 
     /**
